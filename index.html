@@ -456,34 +456,76 @@ function rejectByPattern(type, term) {
 /** -------------------------
  *  Parsing input into rows
  *  ------------------------- */
-function parseInput(rawText) {
-  const lines = rawText.split(/\r?\n/);
-  let currentType = null;
-  const rows = []; // {type, raw_term, freq}
 
-  for (let line of lines) {
-    const s = line.trim();
-    if (!s) continue;
+function splitSentences(text) {
+  return text
+    .replace(/\n+/g, " ")
+    .split(/[.!?]+/)
+    .map(s => s.trim().toLowerCase())
+    .filter(Boolean);
+}
 
-    const header = s.toLowerCase();
-    if (header === "unigrams") { currentType = "unigram"; continue; }
-    if (header === "bigrams")  { currentType = "bigram";  continue; }
-    if (header === "trigrams") { currentType = "trigram"; continue; }
-    if (header === "fourgrams" || header === "fourgram") { currentType = "fourgram"; continue; }
+function tokenize(sentence) {
+  return sentence
+    .replace(/[^a-z0-9\s-]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+}
 
-    if (!currentType) continue;
+function isCandidateToken(tok) {
+  if (STOPWORDS.has(tok)) return false;
+  if (tok.length < 3) return false;
+  if (!/^[a-z0-9-]+$/.test(tok)) return false;
+  return true;
+}
 
-    // Match: term (123)
-    const m = s.match(/^(.*)\((\d+)\)\s*$/);
-    if (!m) continue;
+function extractCandidateTokens(sentence) {
+  const tokens = tokenize(sentence);
+  const out = [];
 
-    const rawTerm = m[1].trim();
-    const freq = Number(m[2]);
-    rows.push({ type: currentType, raw_term: rawTerm, freq });
+  for (const t of tokens) {
+    if (isCandidateToken(t)) {
+      out.push(t);
+    } else {
+      // break phrase window on stopword / junk
+      out.push("|");
+    }
+  }
+  return out.join(" ").split("|").map(s => s.trim()).filter(Boolean);
+}
+function generateNgrams(tokens, maxN = 4) {
+  const grams = [];
+  for (let n = 1; n <= maxN; n++) {
+    for (let i = 0; i <= tokens.length - n; i++) {
+      grams.push(tokens.slice(i, i + n).join(" "));
+    }
+  }
+  return grams;
+}
+function extractNgramsFromText(rawText) {
+  const freqMap = new Map();
+
+  const sentences = splitSentences(rawText);
+
+  for (const sentence of sentences) {
+    const chunks = extractCandidateTokens(sentence);
+
+    for (const chunk of chunks) {
+      const toks = chunk.split(" ");
+      const grams = generateNgrams(toks, 4);
+
+      for (const g of grams) {
+        const term = canonicalizeTerm(normalizeTerm(g));
+        if (!term) continue;
+
+        freqMap.set(term, (freqMap.get(term) || 0) + 1);
+      }
+    }
   }
 
-  return rows;
+  return freqMap; // term → frequency
 }
+
 
 /** -------------------------
  *  Global state
@@ -558,72 +600,31 @@ function processCodeOnly() {
   // Reset
   CURRENT_ROWS = [];
   REJECTED_ROWS = [];
+const temp = [];
 
   // Stage 1: parse
-  const parsed = parseInput(raw);
+const freqMap = extractNgramsFromText(raw);
 
-  // Stage 2-3: normalize + filter
-  const temp = [];
-  for (const r of parsed) {
-    if (r.freq < minFreq) {
-      REJECTED_ROWS.push({ type: r.type, term: r.raw_term, freq: r.freq, reason: "min_freq" });
-      continue;
-    }
+for (const [term, freq] of freqMap.entries()) {
+  if (freq < minFreq) continue;
 
-    let term = normalizeTerm(r.raw_term);
-    term = canonicalizeTerm(term);
+  const type =
+    term.split(" ").length === 1 ? "unigram" :
+    term.split(" ").length === 2 ? "bigram" :
+    term.split(" ").length === 3 ? "trigram" :
+    "fourgram";
 
-    if (!term) {
-      REJECTED_ROWS.push({ type: r.type, term: r.raw_term, freq: r.freq, reason: "empty_after_normalize" });
-      continue;
-    }
+  // ⬇⬇⬇ EXACT SAME FILTERS AS BEFORE ⬇⬇⬇
+  if (singleCharMode === "on" && hasSingleCharToken(term)) continue;
+  if (startsWithStopStart(term)) continue;
+  if (stopEndMode === "on" && endsWithStopEnd(term)) continue;
+  if (rejectByPattern(type, term)) continue;
+  if (containsAnyBannedToken(term)) continue;
+  if (containsGeoNoise(term, mainEntity, geoMode)) continue;
+  if (contextDominance(term, entityTokens, domMode)) continue;
 
-    // Single char token rule
-    if (singleCharMode === "on" && hasSingleCharToken(term)) {
-      REJECTED_ROWS.push({ type: r.type, term, freq: r.freq, reason: "single_char_token" });
-      continue;
-    }
-
-    // Stop-start rule
-    if (startsWithStopStart(term)) {
-      REJECTED_ROWS.push({ type: r.type, term, freq: r.freq, reason: "stop_start" });
-      continue;
-    }
-
-    // Stop-end rule (your requested fix)
-    if (stopEndMode === "on" && endsWithStopEnd(term)) {
-      REJECTED_ROWS.push({ type: r.type, term, freq: r.freq, reason: "stop_end" });
-      continue;
-    }
-
-    // Pattern rejection (stopword unigrams, stopword bigrams, noun-like requirement)
-    if (rejectByPattern(r.type, term)) {
-      REJECTED_ROWS.push({ type: r.type, term, freq: r.freq, reason: "pattern_reject" });
-      continue;
-    }
-
-    // Cascade AI bans
-    if (containsAnyBannedToken(term)) {
-      REJECTED_ROWS.push({ type: r.type, term, freq: r.freq, reason: "ai_cascade_ban" });
-      continue;
-    }
-
-    // Geo noise
-    if (containsGeoNoise(term, mainEntity, geoMode)) {
-      REJECTED_ROWS.push({ type: r.type, term, freq: r.freq, reason: "geo_noise" });
-      continue;
-    }
-
-    
-
-    // Dominance: if noise tokens outnumber entity tokens, drop
-    if (contextDominance(term, entityTokens, domMode)) {
-      REJECTED_ROWS.push({ type: r.type, term, freq: r.freq, reason: "noise_dominance" });
-      continue;
-    }
-
-    temp.push({ type: r.type, term, freq: r.freq });
-  }
+  temp.push({ type, term, freq });
+}
 
   // Stage 4: dedup (type+term)
   const map = new Map();
