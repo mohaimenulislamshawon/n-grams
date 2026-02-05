@@ -1,0 +1,1095 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>N-gram Cleaner + Tier/Weight (Full Single-file)</title>
+  <style>
+    :root { color-scheme: light; }
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 16px; line-height: 1.35; }
+    h1 { margin: 0 0 10px; font-size: 18px; }
+    .grid { display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 12px; }
+    textarea { width: 100%; height: 340px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+    input, select, button { font-size: 14px; padding: 8px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+    .card { border: 1px solid #ddd; border-radius: 10px; padding: 12px; }
+    .muted { color: #555; font-size: 12px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+    th, td { border-bottom: 1px solid #eee; padding: 8px; text-align: left; vertical-align: top; }
+    th { position: sticky; top: 0; background: #fafafa; z-index: 1; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; border: 1px solid #ddd; }
+    .ok { background: #f3fff3; }
+    .warn { background: #fff9e6; }
+    .err { background: #fff3f3; }
+    .small { font-size: 12px; }
+    .right { text-align: right; }
+    .scroll { max-height: 460px; overflow: auto; border: 1px solid #eee; border-radius: 10px; }
+    code { background: #f6f6f6; padding: 1px 4px; border-radius: 4px; }
+    details { margin-top: 10px; }
+    summary { cursor: pointer; }
+    .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .kbd { font-family: ui-monospace, monospace; font-size: 12px; border: 1px solid #ddd; padding: 1px 6px; border-radius: 6px; background: #fafafa; }
+    .badge { font-size: 12px; padding: 2px 6px; border: 1px solid #ddd; border-radius: 6px; background: #fafafa; }
+    .danger { color: #8a1f1f; }
+    .good { color: #1f6b1f; }
+  </style>
+</head>
+<body>
+  <h1>N-gram Cleaner → type, term, tier, freq, weight (Full Version, Single File)</h1>
+
+  <div class="grid">
+    <div class="card">
+      <div class="row">
+        <button id="btnDemo">Load Demo Input</button>
+        <button id="btnProcess">1) Process (Code Only)</button>
+        <button id="btnSeedAI">2) AI Seed → Cascade Ban (Optional)</button>
+        <button id="btnRefineAI">3) AI Refine Tier/Weight (Optional)</button>
+        <button id="btnCSV">Export CSV</button>
+        <button id="btnJSON">Export JSON</button>
+      </div>
+
+      <textarea id="rawInput" placeholder="Paste your ContentHarmony-style output here (Unigrams/Bigrams/Trigrams/Fourgrams sections)..."></textarea>
+
+      <div class="row muted">
+        <span id="status" class="pill">Idle</span>
+        <span class="muted">Workflow: <span class="kbd">Process</span> → (optional) <span class="kbd">Seed</span> → (optional) <span class="kbd">Refine</span>.</span>
+      </div>
+
+      <details>
+        <summary class="muted">Debug / Rejected items (optional)</summary>
+        <div class="two">
+          <div>
+            <div class="row">
+              <span class="badge">Rejected count:</span>
+              <span id="rejCount" class="mono">0</span>
+              <button id="btnExportRejected">Export Rejected JSON</button>
+            </div>
+            <div class="scroll" style="max-height:220px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th style="width:120px;">type</th>
+                    <th>raw/term</th>
+                    <th style="width:160px;">reason</th>
+                    <th style="width:80px;" class="right">freq</th>
+                  </tr>
+                </thead>
+                <tbody id="rejBody">
+                  <tr><td colspan="4" class="muted">No rejected items yet.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div>
+            <div class="muted">
+              This panel helps you verify filters like:
+              <ul>
+                <li><b>Stop-END</b> (e.g., ends with <code>the</code>)</li>
+                <li><b>Single-char token</b> (e.g., <code>e image</code>)</li>
+                <li><b>Geo noise</b> (e.g., <code>korea</code>, <code>seoul</code>)</li>
+                <li><b>Entity overlap</b> (must include main entity token)</li>
+                <li><b>AI cascade ban</b> (seed once → remove many)</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <label class="small">Main entity (required for relevance)</label>
+        <input id="mainEntity" placeholder="e.g., image seo" style="flex: 1;" />
+      </div>
+
+      <div class="row">
+        <label class="small">Min freq</label>
+        <input id="minFreq" type="number" min="1" value="2" style="width: 90px;" />
+
+        <label class="small">Max rows</label>
+        <input id="maxRows" type="number" min="50" value="800" style="width: 90px;" />
+
+        <label class="small">Dedup mode</label>
+        <select id="dedupMode">
+          <option value="sum" selected>Sum</option>
+          <option value="max">Max</option>
+        </select>
+      </div>
+
+      <div class="row">
+        <label class="small">Geo filter</label>
+        <select id="geoMode">
+          <option value="strict" selected>Strict (drop geo)</option>
+          <option value="soft">Soft (keep if overlaps entity)</option>
+          <option value="off">Off</option>
+        </select>
+
+        <label class="small">Dominance filter</label>
+        <select id="domMode">
+          <option value="on" selected>On</option>
+          <option value="off">Off</option>
+        </select>
+      </div>
+
+      <div class="row">
+        <label class="small">Single-char token filter</label>
+        <select id="singleCharMode">
+          <option value="on" selected>On</option>
+          <option value="off">Off</option>
+        </select>
+
+        <label class="small">Stop-END filter</label>
+        <select id="stopEndMode">
+          <option value="on" selected>On</option>
+          <option value="off">Off</option>
+        </select>
+      </div>
+
+      <hr />
+
+      <div class="row">
+        <label class="small">Google AI Studio API key (optional)</label>
+        <input id="apiKey" placeholder="" style="flex: 1;" />
+      </div>
+
+      <div class="row">
+        <label class="small">Model</label>
+        <input id="modelId" value="gemini-2.5-flash" style="flex: 1;" />
+      </div>
+
+      <div class="row">
+        <label class="small">Endpoint</label>
+        <input id="endpoint" value="https://generativelanguage.googleapis.com/v1beta/models" style="flex: 1;" />
+      </div>
+
+      <div class="muted">
+        <div>AI calls:</div>
+        <ul>
+          <li><b>Seed → Cascade</b>: sends a <i>unique token list</i>, receives banned tokens, then removes all terms containing them.</li>
+          <li><b>Refine Tier/Weight</b>: optional; chunked calls; JSON-only.</li>
+        </ul>
+        <div class="muted">API key field intentionally empty by default.</div>
+      </div>
+
+      <details>
+        <summary class="muted">Advanced dictionaries (optional)</summary>
+        <div class="row">
+          <label class="small">Extra banned tokens (comma-separated)</label>
+          <input id="extraBans" placeholder="e.g., korea,seoul,address" style="flex: 1;" />
+        </div>
+        <div class="row">
+          <label class="small">Extra geo tokens (comma-separated)</label>
+          <input id="extraGeo" placeholder="e.g., tokyo,osaka" style="flex: 1;" />
+        </div>
+        <div class="row">
+          <button id="btnApplyDicts">Apply dictionaries</button>
+          <span class="muted">Updates in-memory sets (no reload needed).</span>
+        </div>
+        <div class="muted">
+          Current AI banned tokens: <span id="aiBanCount" class="mono">0</span>
+        </div>
+      </details>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:12px;">
+    <div class="row">
+      <div class="muted">
+        Output columns: <b>type</b>, <b>term</b>, <b>tier</b>, <b>freq</b>, <b>weight</b>
+      </div>
+      <div style="margin-left:auto" class="muted">
+        Rows: <span id="rowCount" class="mono">0</span>
+      </div>
+    </div>
+
+    <div class="scroll">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:110px;">type</th>
+            <th>term</th>
+            <th style="width:80px;">tier</th>
+            <th style="width:80px;" class="right">freq</th>
+            <th style="width:90px;" class="right">weight</th>
+          </tr>
+        </thead>
+        <tbody id="outBody">
+          <tr><td colspan="5" class="muted">No data yet.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+<script>
+/** =========================================================
+ *  FULL VERSION: deterministic cleaning + AI seed + AI refine
+ *  ========================================================= */
+
+/** -------------------------
+ *  Dictionaries / stoplists
+ *  ------------------------- */
+const STOPWORDS = new Set([
+  "the","a","an","and","or","but","of","in","on","at","for","with","by","from","to",
+  "is","are","was","were","be","been","being","it","this","that","these","those",
+  "i","you","we","they","he","she","them","him","her","our","your","their","my","me",
+  "as","if","then","than","so","not","no","yes","do","does","did","can","could","will","would",
+  "should","may","might","must","also","very","just","more","most","less","least","once","within"
+]);
+
+// If an n-gram starts with any of these, drop it.
+const STOP_START = new Set([
+  "the","a","an","of","in","on","at","for","with","by","from","and","or","but",
+  "is","are","was","were","be","to","it","this","that","i","you","we","they"
+]);
+
+// NEW: If an n-gram ends with these, drop it (fixes "..., the" -> "... the")
+const STOP_END = new Set([
+  "the","a","an",
+  "of","in","on","at","for","with","by","from",
+  "and","or","but",
+  "to"
+]);
+
+// A small built-in geo/noise set (expandable via UI)
+const GEO_TERMS = new Set([
+  "seoul","korea","south","north","address","city","country","street","map",
+  "tokyo","osaka","bangkok","delhi","dhaka","london","paris","new","york","nyc"
+]);
+
+// AI-derived banned tokens; used for cascade removal (seed once -> remove many)
+const AI_BANNED_TOKENS = new Set();
+
+/** -------------------------
+ *  UI helpers
+ *  ------------------------- */
+function setStatus(text, kind="ok") {
+  const el = document.getElementById("status");
+  el.textContent = text;
+  el.className = "pill " + (kind === "ok" ? "ok" : kind === "warn" ? "warn" : "err");
+}
+
+function escapeHtml(s) {
+  return String(s)
+    .replaceAll("&","&amp;")
+    .replaceAll("<","&lt;")
+    .replaceAll(">","&gt;")
+    .replaceAll('"',"&quot;")
+    .replaceAll("'","&#039;");
+}
+
+function downloadText(filename, text) {
+  const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+function toCSV(rows) {
+  const header = ["type","term","tier","freq","weight"];
+  const lines = [header.join(",")];
+  for (const r of rows) {
+    const line = [
+      r.type,
+      `"${String(r.term).replaceAll('"','""')}"`,
+      r.tier,
+      r.freq,
+      r.weight
+    ].join(",");
+    lines.push(line);
+  }
+  return lines.join("\n");
+}
+
+/** -------------------------
+ *  Term normalization
+ *  ------------------------- */
+function normalizeTerm(raw) {
+  let t = (raw ?? "").toLowerCase();
+
+  // Remove quotes (anywhere)
+  t = t.replace(/["“”]/g, "");
+
+  // IMPORTANT UPDATE: remove punctuation ANYWHERE (commas inside too)
+  // Convert punctuation to spaces so tokens separate cleanly.
+  t = t.replace(/[.,;:]+/g, " ");
+
+  // Normalize "n gram" -> "n-gram"
+  t = t.replace(/\bn\s*gram(s)?\b/g, (m) => m.includes("s") ? "n-grams" : "n-gram");
+
+  // Collapse spaces
+  t = t.replace(/\s+/g, " ").trim();
+
+  // Remove leading non-word
+  t = t.replace(/^[^\w]+/g, "").trim();
+
+  return t;
+}
+
+function stripLeadingArticles(t) {
+  return t.replace(/^(the|a|an)\s+/i, "").trim();
+}
+
+function simpleSingularizePhrase(t) {
+  // Very conservative: singularize only last token if it ends with 's' (not 'ss') and >3 chars
+  const parts = t.split(" ").filter(Boolean);
+  if (!parts.length) return t;
+  const last = parts[parts.length - 1];
+  if (last.length > 3 && last.endsWith("s") && !last.endsWith("ss")) {
+    parts[parts.length - 1] = last.slice(0, -1);
+  }
+  return parts.join(" ");
+}
+
+function canonicalizeTerm(t) {
+  let c = t;
+  c = stripLeadingArticles(c);
+  c = c.replace(/\s*-\s*/g, "-");    // tighten hyphens
+  c = c.replace(/\s+/g, " ").trim();
+  c = simpleSingularizePhrase(c);
+  return c;
+}
+
+/** -------------------------
+ *  Filters (deterministic)
+ *  ------------------------- */
+function startsWithStopStart(term) {
+  const first = term.split(" ")[0] || "";
+  return STOP_START.has(first);
+}
+
+function endsWithStopEnd(term) {
+  const toks = term.split(" ").filter(Boolean);
+  const last = toks[toks.length - 1] || "";
+  return STOP_END.has(last);
+}
+
+function hasSingleCharToken(term) {
+  // Reject if any token is exactly one ASCII letter: e, s, a ...
+  return term.split(" ").some(t => /^[a-z]$/.test(t));
+}
+
+function tokenIsNounLike(tok) {
+  // Heuristic: token not stopword, alnum, len>=3
+  if (!tok) return false;
+  if (STOPWORDS.has(tok)) return false;
+  if (!/[a-z0-9]/i.test(tok)) return false;
+  if (tok.length < 3) return false;
+  return true;
+}
+
+function hasAnyNounLike(term) {
+  const toks = term.split(" ").filter(Boolean);
+  return toks.some(t => tokenIsNounLike(t.replace(/[^a-z0-9-]/gi, "")));
+}
+
+function containsAnyBannedToken(term) {
+  const toks = term.split(" ").filter(Boolean);
+  return toks.some(t => AI_BANNED_TOKENS.has(t));
+}
+
+function containsGeoNoise(term, mainEntity, geoMode) {
+  if (geoMode === "off") return false;
+  const entity = (mainEntity ?? "").toLowerCase();
+  const toks = term.split(" ").filter(Boolean);
+
+  for (const t of toks) {
+    if (!GEO_TERMS.has(t)) continue;
+    if (geoMode === "soft") {
+      // keep if geo token is part of entity (rare case)
+      if (entity.includes(t)) continue;
+      return true;
+    }
+    // strict: always drop geo tokens unless entity contains it
+    if (!entity.includes(t)) return true;
+  }
+  return false;
+}
+
+function buildEntityTokenSet(mainEntity) {
+  const ent = (mainEntity ?? "").toLowerCase().trim();
+  const toks = ent.split(/\s+/).filter(Boolean);
+  return new Set(toks);
+}
+
+function hasEntityOverlap(term, entityTokens) {
+  if (!entityTokens || entityTokens.size === 0) return true; // if not provided, don't block
+  const toks = term.split(" ").filter(Boolean);
+  return toks.some(t => entityTokens.has(t));
+}
+
+function contextDominance(term, entityTokens, domMode) {
+  if (domMode === "off") return false;
+  if (!entityTokens || entityTokens.size === 0) return false;
+
+  // Noise = geo terms + generic "address" etc (already in GEO_TERMS)
+  let e = 0, n = 0;
+  for (const t of term.split(" ").filter(Boolean)) {
+    if (entityTokens.has(t)) e++;
+    if (GEO_TERMS.has(t)) n++;
+  }
+  return n > e;
+}
+
+function rejectByPattern(type, term) {
+  const toks = term.split(" ").filter(Boolean);
+  if (!toks.length) return true;
+
+  // Unigram stopword
+  if (type === "unigram") {
+    if (STOPWORDS.has(toks[0])) return true;
+  }
+
+  // bigram: stopword+stopword
+  if (type === "bigram" && toks.length === 2) {
+    if (STOPWORDS.has(toks[0]) && STOPWORDS.has(toks[1])) return true;
+  }
+
+  // tri/four: must contain noun-like token
+  if ((type === "trigram" || type === "fourgram") && !hasAnyNounLike(term)) return true;
+
+  return false;
+}
+
+/** -------------------------
+ *  Parsing input into rows
+ *  ------------------------- */
+function parseInput(rawText) {
+  const lines = rawText.split(/\r?\n/);
+  let currentType = null;
+  const rows = []; // {type, raw_term, freq}
+
+  for (let line of lines) {
+    const s = line.trim();
+    if (!s) continue;
+
+    const header = s.toLowerCase();
+    if (header === "unigrams") { currentType = "unigram"; continue; }
+    if (header === "bigrams")  { currentType = "bigram";  continue; }
+    if (header === "trigrams") { currentType = "trigram"; continue; }
+    if (header === "fourgrams" || header === "fourgram") { currentType = "fourgram"; continue; }
+
+    if (!currentType) continue;
+
+    // Match: term (123)
+    const m = s.match(/^(.*)\((\d+)\)\s*$/);
+    if (!m) continue;
+
+    const rawTerm = m[1].trim();
+    const freq = Number(m[2]);
+    rows.push({ type: currentType, raw_term: rawTerm, freq });
+  }
+
+  return rows;
+}
+
+/** -------------------------
+ *  Global state
+ *  ------------------------- */
+let CURRENT_ROWS = [];      // accepted
+let REJECTED_ROWS = [];     // rejected with reasons
+
+function renderAccepted(rows) {
+  const tbody = document.getElementById("outBody");
+  const rowCount = document.getElementById("rowCount");
+  tbody.innerHTML = "";
+
+  rowCount.textContent = String(rows.length);
+
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="5" class="muted">No rows after filtering.</td></tr>`;
+    return;
+  }
+
+  for (const r of rows) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td>${escapeHtml(r.type)}</td>
+      <td>${escapeHtml(r.term)}</td>
+      <td><span class="pill">${escapeHtml(r.tier)}</span></td>
+      <td class="right">${r.freq}</td>
+      <td class="right">${r.weight}</td>
+    `;
+    tbody.appendChild(tr);
+  }
+}
+
+function renderRejected(rows) {
+  const tbody = document.getElementById("rejBody");
+  const count = document.getElementById("rejCount");
+  tbody.innerHTML = "";
+  count.textContent = String(rows.length);
+
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="4" class="muted">No rejected items yet.</td></tr>`;
+    return;
+  }
+
+  for (const r of rows.slice(0, 500)) { // cap UI rendering
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td>${escapeHtml(r.type)}</td>
+      <td class="mono">${escapeHtml(r.term)}</td>
+      <td class="danger">${escapeHtml(r.reason)}</td>
+      <td class="right">${r.freq}</td>
+    `;
+    tbody.appendChild(tr);
+  }
+}
+
+/** -------------------------
+ *  Code-only processing (Stages 1-5 + extra filters)
+ *  ------------------------- */
+function processCodeOnly() {
+  const raw = document.getElementById("rawInput").value;
+  const mainEntity = document.getElementById("mainEntity").value.trim().toLowerCase();
+  const minFreq = Number(document.getElementById("minFreq").value || 1);
+  const maxRows = Number(document.getElementById("maxRows").value || 9999);
+  const dedupMode = document.getElementById("dedupMode").value; // sum|max
+  const geoMode = document.getElementById("geoMode").value; // strict|soft|off
+  const domMode = document.getElementById("domMode").value; // on|off
+  const singleCharMode = document.getElementById("singleCharMode").value; // on|off
+  const stopEndMode = document.getElementById("stopEndMode").value; // on|off
+
+  const entityTokens = buildEntityTokenSet(mainEntity);
+
+  // Reset
+  CURRENT_ROWS = [];
+  REJECTED_ROWS = [];
+
+  // Stage 1: parse
+  const parsed = parseInput(raw);
+
+  // Stage 2-3: normalize + filter
+  const temp = [];
+  for (const r of parsed) {
+    if (r.freq < minFreq) {
+      REJECTED_ROWS.push({ type: r.type, term: r.raw_term, freq: r.freq, reason: "min_freq" });
+      continue;
+    }
+
+    let term = normalizeTerm(r.raw_term);
+    term = canonicalizeTerm(term);
+
+    if (!term) {
+      REJECTED_ROWS.push({ type: r.type, term: r.raw_term, freq: r.freq, reason: "empty_after_normalize" });
+      continue;
+    }
+
+    // Single char token rule
+    if (singleCharMode === "on" && hasSingleCharToken(term)) {
+      REJECTED_ROWS.push({ type: r.type, term, freq: r.freq, reason: "single_char_token" });
+      continue;
+    }
+
+    // Stop-start rule
+    if (startsWithStopStart(term)) {
+      REJECTED_ROWS.push({ type: r.type, term, freq: r.freq, reason: "stop_start" });
+      continue;
+    }
+
+    // Stop-end rule (your requested fix)
+    if (stopEndMode === "on" && endsWithStopEnd(term)) {
+      REJECTED_ROWS.push({ type: r.type, term, freq: r.freq, reason: "stop_end" });
+      continue;
+    }
+
+    // Pattern rejection (stopword unigrams, stopword bigrams, noun-like requirement)
+    if (rejectByPattern(r.type, term)) {
+      REJECTED_ROWS.push({ type: r.type, term, freq: r.freq, reason: "pattern_reject" });
+      continue;
+    }
+
+    // Cascade AI bans
+    if (containsAnyBannedToken(term)) {
+      REJECTED_ROWS.push({ type: r.type, term, freq: r.freq, reason: "ai_cascade_ban" });
+      continue;
+    }
+
+    // Geo noise
+    if (containsGeoNoise(term, mainEntity, geoMode)) {
+      REJECTED_ROWS.push({ type: r.type, term, freq: r.freq, reason: "geo_noise" });
+      continue;
+    }
+
+    
+
+    // Dominance: if noise tokens outnumber entity tokens, drop
+    if (contextDominance(term, entityTokens, domMode)) {
+      REJECTED_ROWS.push({ type: r.type, term, freq: r.freq, reason: "noise_dominance" });
+      continue;
+    }
+
+    temp.push({ type: r.type, term, freq: r.freq });
+  }
+
+  // Stage 4: dedup (type+term)
+  const map = new Map();
+  for (const r of temp) {
+    const key = r.type + "||" + r.term;
+    if (!map.has(key)) {
+      map.set(key, { ...r });
+    } else {
+      const prev = map.get(key);
+      prev.freq = (dedupMode === "max") ? Math.max(prev.freq, r.freq) : (prev.freq + r.freq);
+      map.set(key, prev);
+    }
+  }
+
+  let deduped = Array.from(map.values());
+
+  // Stage 5: base table sorted
+  deduped.sort((a,b) => b.freq - a.freq);
+  deduped = deduped.slice(0, maxRows);
+
+  // Add tier + weight placeholders
+  CURRENT_ROWS = deduped.map(r => ({ ...r, tier: "T3", weight: 0 }));
+
+  // Rule-first tier & weight (deterministic baseline)
+  assignTierRuleFirst(CURRENT_ROWS, mainEntity);
+  computeWeights(CURRENT_ROWS, mainEntity);
+
+  renderAccepted(CURRENT_ROWS);
+  renderRejected(REJECTED_ROWS);
+  document.getElementById("aiBanCount").textContent = String(AI_BANNED_TOKENS.size);
+}
+
+/** -------------------------
+ *  Rule-first Tier assignment
+ *  ------------------------- */
+function assignTierRuleFirst(rows, mainEntity) {
+  const entity = (mainEntity ?? "").toLowerCase().trim();
+  const entityTokens = buildEntityTokenSet(entity);
+
+  // Cross-type coverage for term-only
+  const termStats = new Map(); // term -> { types:Set, totalFreq:number }
+  for (const r of rows) {
+    const k = r.term;
+    if (!termStats.has(k)) termStats.set(k, { types: new Set(), totalFreq: 0 });
+    termStats.get(k).types.add(r.type);
+    termStats.get(k).totalFreq += r.freq;
+  }
+
+  // Quantile-ish cuts for frequency-based tiers
+  const totals = Array.from(termStats.values()).map(x => x.totalFreq).sort((a,b)=>b-a);
+  const t1Cut = totals[Math.floor(totals.length * 0.10)] ?? 0; // top 10%
+  const t2Cut = totals[Math.floor(totals.length * 0.35)] ?? 0; // top 35%
+
+  for (const r of rows) {
+    const stats = termStats.get(r.term);
+    const coverage = stats.types.size;       // 1..4
+    const totalFreq = stats.totalFreq;
+
+    const containsEntityPhrase = entity ? r.term.includes(entity) : false;
+    const overlapsEntityToken = entityTokens.size ? r.term.split(" ").some(t => entityTokens.has(t)) : false;
+
+    // Tier decision
+    let tier = "T3";
+    if (containsEntityPhrase || (coverage >= 2 && totalFreq >= t1Cut) || (overlapsEntityToken && totalFreq >= t1Cut)) tier = "T1";
+    else if (coverage >= 2 || totalFreq >= t2Cut || overlapsEntityToken) tier = "T2";
+
+    r.tier = tier;
+  }
+  return rows;
+}
+
+/** -------------------------
+ *  Weight calculation (freq != importance)
+ *  ------------------------- */
+function computeWeights(rows, mainEntity) {
+  const entity = (mainEntity ?? "").toLowerCase().trim();
+  const maxFreq = Math.max(...rows.map(r => r.freq), 1);
+
+  // term -> types coverage
+  const termTypes = new Map();
+  for (const r of rows) {
+    if (!termTypes.has(r.term)) termTypes.set(r.term, new Set());
+    termTypes.get(r.term).add(r.type);
+  }
+
+  // tier bonus
+  const tierBonus = { T1: 0.15, T2: 0.08, T3: 0.00 };
+
+  for (const r of rows) {
+    const normalizedFreq = r.freq / maxFreq; // 0..1
+    const coverageScore = (termTypes.get(r.term)?.size ?? 1) / 4; // 0.25..1
+    const entityProx = entity ? (r.term.includes(entity) ? 1 : 0) : 0;
+
+    // Weighted (tuneable)
+    let w = (normalizedFreq * 0.50) + (coverageScore * 0.30) + (entityProx * 0.20);
+    w += tierBonus[r.tier] ?? 0;
+
+    r.weight = Math.max(0, Math.min(1, Number(w.toFixed(3))));
+  }
+  return rows;
+}
+
+/** -------------------------
+ *  AI calls (Google AI Studio / Gemini)
+ *  ------------------------- */
+async function geminiGenerateJSON(apiKey, endpointBase, modelId, systemText, userObj, temperature=0.1) {
+  const url = `${endpointBase}/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const body = {
+    systemInstruction: { parts: [{ text: systemText }] },
+    contents: [
+      { role: "user", parts: [{ text: JSON.stringify(userObj) }] }
+    ],
+    generationConfig: {
+      temperature,
+      responseMimeType: "application/json"
+    }
+  };
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(()=> "");
+    throw new Error(`AI request failed (${res.status}): ${errText.slice(0, 500)}`);
+  }
+
+  const data = await res.json();
+  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+  let parsed;
+  try { parsed = JSON.parse(text); }
+  catch { throw new Error("AI returned non-JSON. Try enforcing JSON mode or lower temperature."); }
+  return parsed;
+}
+
+/** -------------------------
+ *  AI Seed → Cascade Ban
+ *  Goal: minimal cost: classify UNIQUE TOKENS once.
+ *  ------------------------- */
+async function runAISeedCascade() {
+  if (!CURRENT_ROWS.length) {
+    alert("Run 'Process (Code Only)' first.");
+    return;
+  }
+
+  const apiKey = document.getElementById("apiKey").value.trim(); // empty by default
+  if (!apiKey) { alert("API key is empty. Paste your Google AI Studio key first."); return; }
+  const endpointBase = document.getElementById("endpoint").value.trim();
+  const modelId = document.getElementById("modelId").value.trim();
+  const mainEntity = document.getElementById("mainEntity").value.trim().toLowerCase();
+  const entityTokens = buildEntityTokenSet(mainEntity);
+
+  // Build UNIQUE token set from accepted rows (tokens only, not full terms)
+  const uniqueTokens = new Set();
+  for (const r of CURRENT_ROWS) {
+    for (const t of r.term.split(" ").filter(Boolean)) {
+      // Skip stopwords and very short tokens; skip tokens that are part of entity
+      if (STOPWORDS.has(t)) continue;
+      if (t.length < 3) continue;
+      if (entityTokens.has(t)) continue;
+      uniqueTokens.add(t);
+    }
+  }
+
+  // Also include some tokens from rejected rows if you want broader coverage (optional):
+  // (We keep it off by default to minimize cost.)
+
+  const tokenList = Array.from(uniqueTokens).sort();
+
+  // If tokens are huge, chunk them
+  const CHUNK = 200;
+  const systemText = [
+    "You are a strict semantic filter for SEO n-gram tokens.",
+    "Task: Given a main entity, mark tokens that are irrelevant to that entity's topic.",
+    "Return JSON ONLY. Output must be an object: { banned_tokens: string[] }",
+    "Banned tokens MUST be from the input list only.",
+    "Be conservative: ban only clearly irrelevant tokens (e.g., location names like seoul/korea if entity is image seo).",
+    "Do not invent new tokens."
+  ].join(" ");
+
+  let bannedAll = new Set();
+
+  for (let i=0; i<tokenList.length; i+=CHUNK) {
+    const chunk = tokenList.slice(i, i+CHUNK);
+
+    const userObj = {
+      main_entity: mainEntity || null,
+      instruction: "Return only clearly irrelevant tokens for the entity topic.",
+      tokens: chunk
+    };
+
+    const out = await geminiGenerateJSON(apiKey, endpointBase, modelId, systemText, userObj, 0.1);
+
+    const banned = out?.banned_tokens;
+    if (Array.isArray(banned)) {
+      for (const t of banned) {
+        if (typeof t === "string" && uniqueTokens.has(t.toLowerCase().trim())) {
+          bannedAll.add(t.toLowerCase().trim());
+        }
+      }
+    }
+  }
+
+  // Update global AI banned tokens set (cascade)
+  for (const t of bannedAll) AI_BANNED_TOKENS.add(t);
+
+  document.getElementById("aiBanCount").textContent = String(AI_BANNED_TOKENS.size);
+  setStatus(`Seed complete: +${bannedAll.size} banned tokens (cascade)`, "ok");
+
+  // Re-run deterministic processing to cascade remove all terms containing banned tokens
+  processCodeOnly();
+}
+
+/** -------------------------
+ *  AI Refine Tier/Weight (Optional)
+ *  This is term-level, chunked. Use sparingly.
+ *  ------------------------- */
+async function runAIRefineTierWeight() {
+  if (!CURRENT_ROWS.length) { alert("Run 'Process (Code Only)' first."); return; }
+
+  const apiKey = document.getElementById("apiKey").value.trim();
+  if (!apiKey) { alert("API key is empty. Paste your Google AI Studio key first."); return; }
+  const endpointBase = document.getElementById("endpoint").value.trim();
+  const modelId = document.getElementById("modelId").value.trim();
+  const mainEntity = document.getElementById("mainEntity").value.trim().toLowerCase();
+
+  // Chunk to keep costs bounded
+  const CHUNK = 40;
+
+  const systemText = [
+    "You are a strict classifier for SEO n-grams.",
+    "Do NOT generate new terms.",
+    "Return JSON ONLY as an array of objects: [{ term, tier, weight }].",
+    "Allowed tiers: T1, T2, T3.",
+    "Weight must be a number 0..1.",
+    "Adjust tier/weight only if necessary.",
+    "If unchanged, return the same tier/weight."
+  ].join(" ");
+
+  const updated = structuredClone(CURRENT_ROWS);
+  const lookup = new Map(updated.map(r => [r.term.toLowerCase(), r]));
+
+  for (let i=0; i<updated.length; i+=CHUNK) {
+    const chunk = updated.slice(i, i+CHUNK).map(r => ({
+      type: r.type, term: r.term, freq: r.freq, tier: r.tier, weight: r.weight
+    }));
+
+    const userObj = {
+      main_entity: mainEntity || null,
+      tiers: {
+        T1: "core/defining concepts",
+        T2: "supporting/mechanism/attribute concepts",
+        T3: "context/peripheral/example concepts"
+      },
+      input: chunk
+    };
+
+    const out = await geminiGenerateJSON(apiKey, endpointBase, modelId, systemText, userObj, 0.1);
+    if (!Array.isArray(out)) continue;
+
+    for (const obj of out) {
+      if (!obj || typeof obj.term !== "string") continue;
+      const key = obj.term.toLowerCase().trim();
+      if (!lookup.has(key)) continue;
+
+      const tier = String(obj.tier || "").toUpperCase();
+      const weight = Number(obj.weight);
+
+      if (!["T1","T2","T3"].includes(tier)) continue;
+      if (!Number.isFinite(weight)) continue;
+
+      const row = lookup.get(key);
+      row.tier = tier;
+      row.weight = Math.max(0, Math.min(1, Number(weight.toFixed(3))));
+    }
+  }
+
+  CURRENT_ROWS = Array.from(lookup.values()).sort((a,b) => b.freq - a.freq);
+  renderAccepted(CURRENT_ROWS);
+  setStatus("AI refined tier/weight (term-level)", "ok");
+}
+
+/** -------------------------
+ *  UI Events
+ *  ------------------------- */
+document.getElementById("btnProcess").addEventListener("click", () => {
+  try {
+    setStatus("Processing…", "warn");
+    processCodeOnly();
+    setStatus(`Processed: ${CURRENT_ROWS.length} accepted, ${REJECTED_ROWS.length} rejected`, "ok");
+  } catch (e) {
+    console.error(e);
+    setStatus("Error (see console)", "err");
+    alert(e?.message || String(e));
+  }
+});
+
+document.getElementById("btnSeedAI").addEventListener("click", async () => {
+  try {
+    setStatus("AI seed running…", "warn");
+    await runAISeedCascade();
+  } catch (e) {
+    console.error(e);
+    setStatus("AI seed error", "err");
+    alert(e?.message || String(e));
+  }
+});
+
+document.getElementById("btnRefineAI").addEventListener("click", async () => {
+  try {
+    setStatus("AI refine running…", "warn");
+    await runAIRefineTierWeight();
+  } catch (e) {
+    console.error(e);
+    setStatus("AI refine error", "err");
+    alert(e?.message || String(e));
+  }
+});
+
+document.getElementById("btnCSV").addEventListener("click", () => {
+  if (!CURRENT_ROWS.length) return alert("No output yet.");
+  downloadText("ngrams_cleaned.csv", toCSV(CURRENT_ROWS));
+});
+
+document.getElementById("btnJSON").addEventListener("click", () => {
+  if (!CURRENT_ROWS.length) return alert("No output yet.");
+  downloadText("ngrams_cleaned.json", JSON.stringify(CURRENT_ROWS, null, 2));
+});
+
+document.getElementById("btnExportRejected").addEventListener("click", () => {
+  if (!REJECTED_ROWS.length) return alert("No rejected rows.");
+  downloadText("ngrams_rejected.json", JSON.stringify(REJECTED_ROWS, null, 2));
+});
+
+document.getElementById("btnApplyDicts").addEventListener("click", () => {
+  const extraBans = document.getElementById("extraBans").value.trim().toLowerCase();
+  const extraGeo = document.getElementById("extraGeo").value.trim().toLowerCase();
+
+  if (extraBans) {
+    extraBans.split(",").map(s => s.trim()).filter(Boolean).forEach(t => AI_BANNED_TOKENS.add(t));
+  }
+  if (extraGeo) {
+    extraGeo.split(",").map(s => s.trim()).filter(Boolean).forEach(t => GEO_TERMS.add(t));
+  }
+
+  document.getElementById("aiBanCount").textContent = String(AI_BANNED_TOKENS.size);
+  setStatus("Dictionaries applied (in memory)", "ok");
+});
+
+document.getElementById("btnDemo").addEventListener("click", () => {
+  document.getElementById("rawInput").value =
+`Unigrams
+the (24)
+and (19)
+of (13)
+n-grams (12)
+are (11)
+text (10)
+a (10)
+in (9)
+our (8)
+words (6)
+to (5)
+that (5)
+content (5)
+analysis (5)
+by (5)
+"i (5)
+insights (4)
+tool (4)
+into (4)
+for (4)
+love (4)
+ice (4)
+n-gram (3)
+you (3)
+more (3)
+can (3)
+or (3)
+sequences (3)
+sequence (3)
+adjacent (3)
+this (3)
+they (3)
+within (3)
+calculator (2)
+uses (2)
+on (2)
+various (2)
+appear (2)
+than (2)
+once (2)
+we (2)
+also (2)
+words, (2)
+used (2)
+sentence, (2)
+items (2)
+from (2)
+speech (2)
+be (2)
+context (2)
+applications, (2)
+sentence (2)
+cream," (2)
+"love (2)
+cream (2)
+fourgram (2)
+really (2)
+help (2)
+understanding (2)
+machine (2)
+search (2)
+patterns (2)
+process (2)
+Bigrams
+n-grams are (4)
+the text (3)
+sequences of (3)
+of text (3)
+text analysis (3)
+love ice (3)
+a sequence (3)
+sequence of (3)
+adjacent words (3)
+our n-gram (2)
+n-gram calculator (2)
+our tool (2)
+that appear (2)
+the analysis (2)
+the n-grams (2)
+are n-grams (2)
+in the (2)
+the context (2)
+of words (2)
+"i love (2)
+ice cream," (2)
+cream," the (2)
+are "i (2)
+"i really (2)
+really love (2)
+they help (2)
+insights into (2)
+Trigrams
+a sequence of (3)
+our n-gram calculator (2)
+sequences of words (2)
+love ice cream," (2)
+ice cream," the (2)
+"i really love (2)
+really love ice (2)
+of text analysis (2)
+Fourgrams
+love ice cream," the (2)
+"i really love ice (2)`;
+  document.getElementById("mainEntity").value = "image seo";
+  setStatus("Demo input loaded", "ok");
+});
+
+/** -------------------------
+ *  Startup: show counts
+ *  ------------------------- */
+document.getElementById("aiBanCount").textContent = String(AI_BANNED_TOKENS.size);
+</script>
+</body>
+</html>
